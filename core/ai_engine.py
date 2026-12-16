@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
@@ -25,7 +26,10 @@ from core.process_runner import (
 from core.shell_adapter import detect_shell_profile, model_command_contract
 
 
+_APP_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(override=False)
+if _APP_ENV_FILE.is_file():
+    load_dotenv(dotenv_path=_APP_ENV_FILE, override=False)
 client: Any | None = None
 
 

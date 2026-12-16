@@ -1,6 +1,5 @@
 @echo off
 setlocal
-cd /d "%~dp0"
 if exist "%~dp0.venv\Scripts\python.exe" (
     set "NEUROSHELL_PYTHON=%~dp0.venv\Scripts\python.exe"
 ) else if exist "%~dp0venv\Scripts\python.exe" (

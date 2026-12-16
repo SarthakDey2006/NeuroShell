@@ -42,13 +42,50 @@ def _get_input(prompt: str, input_fn: InputFunction | None) -> str:
     return (input_fn or input)(prompt)
 
 
+def _parse_analyze_request(user_input: str) -> tuple[Path, bool]:
+    """Extract optional target project directory and local-only modifier."""
+    text = user_input.strip()
+    match = re.match(r"^analyze(?:\s+this)?\s+project(?:\s+(?P<rest>.*))?$", text, re.IGNORECASE)
+    if not match:
+        tokens = set(re.findall(r"[a-z0-9]+", text.casefold()))
+        return Path.cwd(), bool(tokens & {"local", "locally", "offline", "ollama"})
+
+    rest = (match.group("rest") or "").strip()
+    local_only = False
+    while rest:
+        lead = re.match(r"^(?:local|locally|offline|ollama)(?:[,.;:]\s*|\s+|$)(?P<tail>.*)$", rest, re.IGNORECASE)
+        if lead:
+            local_only = True
+            rest = lead.group("tail").strip()
+            continue
+        trail = re.match(r"^(?P<head>.*?)(?:\s+|[,;]\s*)(?:local|locally|offline|ollama)[.!?:;]*$", rest, re.IGNORECASE)
+        if trail:
+            local_only = True
+            rest = trail.group("head").strip()
+            continue
+        break
+
+    if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in {'"', "'"}:
+        rest = rest[1:-1].strip()
+    target = Path(rest).expanduser() if rest else Path.cwd()
+    return target, local_only
+
+
 def handle_analyze_project(user_input: str, *, input_fn: InputFunction | None = None) -> None:
+    target_path, local_only_requested = _parse_analyze_request(user_input)
     console.print("Scanning eligible project files...", style="cyan")
     redaction_count = 0
-    if collect_project_files is _DEFAULT_COLLECT_PROJECT_FILES:
-        raw_files, redaction_count = collect_project_excerpts(Path.cwd())
-    else:
-        raw_files = collect_project_files(Path.cwd())
+    try:
+        target_root = target_path.resolve(strict=True)
+        if not target_root.is_dir():
+            raise NotADirectoryError(f"Project path is not a directory: {target_root}")
+        if collect_project_files is _DEFAULT_COLLECT_PROJECT_FILES:
+            raw_files, redaction_count = collect_project_excerpts(target_root)
+        else:
+            raw_files = collect_project_files(target_root)
+    except (OSError, ValueError) as exc:
+        console.print(f"Project analysis failed: {type(exc).__name__}", style="red")
+        return
     if not raw_files:
         console.print("No eligible source files were found.", style="yellow")
         return
@@ -58,13 +95,11 @@ def handle_analyze_project(user_input: str, *, input_fn: InputFunction | None = 
         files.append((path, cleaned))
         redaction_count += count
     total_bytes = sum(len(content.encode("utf-8")) for _path, content in files)
-    tokens = set(re.findall(r"[a-z0-9]+", user_input.casefold()))
-    local_only_requested = bool(tokens & {"local", "locally", "offline", "ollama"})
 
     heading = (
-        "Project excerpts prepared for local-only Ollama analysis:"
+        f"Project excerpts prepared for local-only Ollama analysis ({target_root}):"
         if local_only_requested
-        else "Project excerpts proposed for analysis:"
+        else f"Project excerpts proposed for analysis ({target_root}):"
     )
     console.print(heading, style="bold yellow")
     for path, content in files:

@@ -482,6 +482,39 @@ class FinalHardeningTests(unittest.TestCase):
             finally:
                 os.chdir(prior_cwd)
 
+    def test_analyze_external_project_path_and_cwd_preservation(self):
+        from core.intent_detector import detect_intent
+
+        self.assertEqual(detect_intent("analyze project C:\\some\\repo"), "analyze_project")
+        self.assertEqual(detect_intent("analyze this project C:\\some\\repo locally"), "analyze_project")
+
+        with tempfile.TemporaryDirectory(prefix="neuroshell-ext-proj-") as base:
+            base_path = Path(base)
+            ext_dir = base_path / "local_app"
+            ext_dir.mkdir()
+            (ext_dir / "ext.py").write_text("print('external')\n", encoding="utf-8")
+
+            # Folder literally named 'local_app' must NOT force local-only mode unless requested.
+            captured_cloud: list[list[tuple[str, str]]] = []
+            with patch.object(main, "analyze_project", side_effect=lambda files: captured_cloud.append(files) or "cloud-ok"):
+                main.handle_analyze_project(f'analyze project "{ext_dir}"', input_fn=lambda _p: "SEND")
+            self.assertEqual(len(captured_cloud), 1)
+            self.assertEqual(captured_cloud[0], [("ext.py", "print('external')\n")])
+
+            # Explicit trailing 'locally' runs local-only Ollama on the external folder.
+            with patch.object(ai_engine, "_gemini_client", side_effect=AssertionError("Cloud called")), patch.object(
+                ai_engine, "_run_ollama", return_value="ext-local-ok"
+            ) as ollama_mock:
+                main.handle_analyze_project(f'analyze project "{ext_dir}" locally', input_fn=lambda _p: "LOCAL")
+            ollama_mock.assert_called_once()
+            self.assertIn("ext.py", ollama_mock.call_args.args[0])
+
+            # Missing target path reports cleanly without raising.
+            printed: list[str] = []
+            with patch.object(main.console, "print", side_effect=lambda *a, **_k: printed.append(str(a[0]))):
+                main.handle_analyze_project(f'analyze project "{base_path / "missing"}"')
+            self.assertIn("Project analysis failed:", "\n".join(printed))
+
 
 if __name__ == "__main__":
     unittest.main()

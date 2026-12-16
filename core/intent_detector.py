@@ -16,7 +16,9 @@ COMMAND_WORDS = {
 def detect_intent(query: str) -> str:
     normalized = re.sub(r"\s+", " ", query.casefold().strip())
 
-    if re.search(r"\banalyze this project\b", normalized):
+    if re.match(r"^analyze(?:\s+this)?\s+project(?:\b|$)", normalized) or re.search(
+        r"\banalyze\s+this\s+project\b", normalized
+    ):
         return "analyze_project"
     if re.match(r"^scan\s+disk(?:\b|$)", normalized):
         return "scan_disk"
