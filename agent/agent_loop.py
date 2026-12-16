@@ -1,140 +1,216 @@
-from agent.dependency_agent import check_dependencies
+"""Bounded agent loop with per-action authorization and scoped tools."""
+
+from __future__ import annotations
+
 import json
+from pathlib import Path
+from typing import Callable
+
 from rich.console import Console
 
-from core.ai_engine import local_agent_reasoning
-from agent.project_analyzer import collect_project_files
-from agent.cleanup_agent import plan_cleanup, execute_cleanup
+from agent.cleanup_agent import execute_cleanup, plan_cleanup
+from agent.dependency_agent import check_dependencies
+from agent.git_agent import commit_changes, get_git_status, init_git
+from agent.project_analyzer import collect_project_excerpts, collect_project_files, redact_secrets
 from agent.agent_brain import organize_project
 from agent.planner_agent import plan_task
-from agent.git_agent import get_git_status, commit_changes, init_git
+from core.ai_engine import AIError, analyze_project, analyze_project_local, local_agent_reasoning
+
 
 console = Console()
+AgentReasoner = Callable[[str], str]
+InputFunction = Callable[[str], str]
 
-def run_agent(goal):
-    console.print(f"\n[bold magenta]🧠 NeuroShell Agent Mode Started[/bold magenta]")
-    console.print(f"🎯 Goal: {goal}\n")
+READ_ONLY_ACTIONS = {
+    "analyze_project", "organize_project", "optimize_project",
+    "check_git_status", "check_dependencies", "finish",
+}
+MUTATING_ACTIONS = {"cleanup_project", "init_git", "commit_code"}
+AVAILABLE_ACTIONS = READ_ONLY_ACTIONS | MUTATING_ACTIONS
 
-    actions_taken = []
+
+def _typed_approval(
+    token: str,
+    description: str,
+    input_fn: InputFunction,
+) -> bool:
+    console.print(description, markup=False, style="yellow")
+    answer = input_fn(f"Type {token} to approve, or anything else to cancel: ")
+    return answer.strip() == token
+
+
+def _parse_decision(response: str) -> tuple[str, str, str]:
+    def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate agent response fields are not allowed.")
+            result[key] = value
+        return result
+
+    parsed = json.loads(response, object_pairs_hook=reject_duplicate_keys)
+    if not isinstance(parsed, dict) or not set(parsed).issubset({"thought", "action", "parameter"}):
+        raise ValueError("Unexpected agent response fields.")
+    thought = parsed.get("thought", "")
+    action = parsed.get("action", "")
+    parameter = parsed.get("parameter", "")
+    if not isinstance(thought, str) or not isinstance(action, str) or not isinstance(parameter, str):
+        raise ValueError("Agent response fields must be strings.")
+    if action not in AVAILABLE_ACTIONS:
+        raise ValueError("Agent selected a tool that is not available.")
+    return thought[:1000], action, parameter[:256]
+
+
+def run_agent(
+    goal: str,
+    *,
+    root: str | Path = ".",
+    reasoner: AgentReasoner | None = None,
+    input_fn: InputFunction | None = None,
+) -> None:
+    project_root = Path(root).resolve(strict=True)
+    think = reasoner or local_agent_reasoning
+    read_input = input_fn or input
+    console.print("\nNeuroShell Agent Mode Started", style="bold magenta")
+    console.print(f"Goal: {goal}\n", markup=False, style="yellow")
+
+    actions_taken: list[str] = []
     last_result = "None"
 
-    for step in range(8):  # Increased steps for complex tasks
-        console.print(f"\n[bold blue]----- Agent Thinking Step {step+1} -----[/bold blue]")
-
+    for step in range(8):
         prompt = f"""
-You are NeuroShell, an Autonomous Terminal Agent.
+You are NeuroShell's tool planner. Select one action to advance this goal.
 GOAL: {goal}
 PREVIOUS ACTIONS: {actions_taken}
 LAST RESULT: {last_result}
 
-AVAILABLE TOOLS:
-- analyze_project: Scans the codebase for architecture and bugs.
-- cleanup_project: Finds and deletes junk/cache folders.
-- organize_project: Suggests organization for files/folders.
-- optimize_project: Creates a task optimization plan.
-- check_git_status: Checks if there are uncommitted changes.
-- init_git: Initializes a new empty Git repository.
-- commit_code: Commits all changes. REQUIRES a "parameter" field with the commit message.
-- check_dependencies: Scans the project for missing Python packages.
-- finish: Use this when the goal is completely achieved.
-
-RULES:
-- You must respond in STRICT JSON format.
-- Do not include any markdown formatting, backticks, or extra text.
-- Do not repeat the same action if it failed.
-- CRITICAL: Once the specific tasks requested in the GOAL are completed, you MUST choose the 'finish' action immediately.
-
-EXPECTED JSON FORMAT:
-{{
-    "thought": "Brief explanation of what to do next and why",
-    "action": "tool_name_from_list",
-    "parameter": "Optional string, use only if the tool requires it (like a commit message)"
-}}
+Available actions: {sorted(AVAILABLE_ACTIONS)}
+Mutating actions always require a separate user approval. Approval must never be assumed.
+Project analysis sends selected source files to the configured cloud provider and requires approval.
+Return one JSON object with string fields thought, action, and optional parameter.
+Do not include markdown or additional fields.
 """
-        response = local_agent_reasoning(prompt)
-
         try:
-            clean_json = response.strip()
-            if clean_json.startswith("```json"):
-                clean_json = clean_json[7:-3].strip()
-            elif clean_json.startswith("```"):
-                clean_json = clean_json[3:-3].strip()
-
-            parsed_response = json.loads(clean_json)
-            thought = parsed_response.get("thought", "Thinking...")
-            action = parsed_response.get("action", "").lower()
-            parameter = parsed_response.get("parameter", "")
-
-            console.print(f"[cyan]Agent Thought:[/cyan] {thought}")
-
-        except json.JSONDecodeError:
-            console.print("[red]Agent got confused and returned invalid format. Retrying...[/red]")
-            last_result = "Error: Invalid JSON format. Try again using strictly the requested JSON format."
-            continue
+            response = think(prompt)
+            thought, action, parameter = _parse_decision(response.strip())
+        except AIError as exc:
+            console.print(str(exc), markup=False, style="red")
+            break
+        except (OSError, ValueError, json.JSONDecodeError):
+            console.print("Agent stopped: it could not produce a valid tool decision.", style="red")
+            break
 
         if len(actions_taken) >= 2 and actions_taken[-1] == action and actions_taken[-2] == action:
-            console.print("[yellow][Agent] Repeated action detected. Forcing finish to prevent infinite loop.[/yellow]")
-            action = "finish"
-
+            console.print("Agent repeated an action; stopping to prevent a loop.", style="yellow")
+            break
         actions_taken.append(action)
+        if thought:
+            console.print(f"Agent thought: {thought}", markup=False, style="cyan")
 
-        # =========================
-        # TOOL EXECUTION
-        # =========================
+        if action == "finish":
+            console.print("Agent finished.", style="green")
+            break
+
         if action == "analyze_project":
-            files = collect_project_files(".")
-            last_result = f"Project has {len(files)} files scanned."
-            console.print(f"[green]✔ Action Executed:[/green] {last_result}")
+            files, redaction_count = collect_project_excerpts(project_root)
+            if not files:
+                last_result = "No eligible project files were found."
+                continue
+            redacted_files: list[tuple[str, str]] = []
+            for path, content in files:
+                cleaned, count = redact_secrets(content)
+                redacted_files.append((path, cleaned))
+                redaction_count += count
+            total_bytes = sum(len(content.encode("utf-8")) for _path, content in redacted_files)
+            file_list = "\n".join(
+                f"- {path} ({len(content.encode('utf-8'))} bytes)"
+                for path, content in redacted_files
+            )
+            redaction_note = (
+                f"\nRedacted {redaction_count} secret-like pattern(s) before preview."
+                if redaction_count
+                else ""
+            )
+            preview = (
+                f"Analyze {len(redacted_files)} selected source files ({total_bytes} bytes)?{redaction_note}\n{file_list}"
+            )
+            console.print(preview, markup=False, style="yellow")
+            choice = read_input(
+                "Type SEND to approve cloud sharing, LOCAL for Ollama-only local analysis, or anything else to cancel: "
+            ).strip()
+            if choice not in {"SEND", "LOCAL"}:
+                console.print("Cancelled. No project files were sent.", style="yellow")
+                break
+            try:
+                last_result = (
+                    analyze_project_local(redacted_files)
+                    if choice == "LOCAL"
+                    else analyze_project(redacted_files)
+                )
+                console.print(last_result, markup=False)
+            except AIError as exc:
+                last_result = str(exc)
+                console.print(last_result, markup=False, style="red")
 
         elif action == "cleanup_project":
-            actions = plan_cleanup()
-            if actions:
-                execute_cleanup(actions)
-                last_result = f"Cleaned {len(actions)} junk items."
-            else:
-                last_result = "No junk folders found to clean."
-            console.print(f"[green]✔ Action Executed:[/green] {last_result}")
+            actions = plan_cleanup(project_root)
+            if not actions:
+                last_result = "No cleanup candidates were found."
+                console.print(last_result, markup=False)
+                continue
+            preview = "Cleanup preview (project-relative paths):\n" + "\n".join(f"- {path}" for path in actions)
+            console.print(preview, markup=False, style="yellow")
+            result = execute_cleanup(
+                actions,
+                project_root,
+                approve=lambda items: items == actions and _typed_approval(
+                    "DELETE", "Delete only the listed cleanup candidates?", read_input
+                ),
+            )
+            if result.cancelled:
+                console.print("Cancelled. No files were deleted.", style="yellow")
+                break
+            last_result = f"Deleted {len(result.deleted)} cleanup candidate(s); {len(result.failed)} failed."
+            console.print(last_result, markup=False)
+
+        elif action == "init_git":
+            last_result = init_git(
+                project_root,
+                approve=lambda prompt: _typed_approval("INIT GIT", prompt, read_input),
+            )
+            console.print(last_result, markup=False)
+            if "cancelled" in last_result.casefold():
+                break
+
+        elif action == "commit_code":
+            last_result = commit_changes(
+                parameter,
+                project_root,
+                approve=lambda preview: _typed_approval("REVIEWED COMMIT", preview, read_input),
+            )
+            console.print(last_result, markup=False)
+            if "cancelled" in last_result.casefold():
+                break
+            if "Successfully committed" in last_result:
+                break
 
         elif action == "organize_project":
-            suggestions = organize_project()
-            last_result = f"Found {len(suggestions)} organization suggestions."
-            console.print("[green]✔ Action Executed:[/green] Generated suggestions.")
+            suggestions = organize_project(project_root)
+            last_result = "\n".join(suggestions)
+            console.print(last_result, markup=False)
 
         elif action == "optimize_project":
             plan = plan_task(goal)
-            if plan:
-                last_result = f"Generated optimization plan with {len(plan)} steps."
-                console.print("[green]✔ Action Executed:[/green] Optimization Plan generated.")
-            else:
-                last_result = "No optimization needed."
-                console.print(f"[green]✔ Action Executed:[/green] {last_result}")
-
-        elif action == "init_git":
-            last_result = init_git()
-            console.print(f"[green]✔ Action Executed:[/green] {last_result}")
+            last_result = "\n".join(step[1] for step in plan) if plan else "No optimization steps were suggested."
+            console.print(last_result, markup=False)
 
         elif action == "check_git_status":
-            last_result = get_git_status()
-            console.print(f"[green]✔ Action Executed:[/green]\n{last_result}")
+            last_result = get_git_status(project_root)
+            console.print(last_result, markup=False)
 
         elif action == "check_dependencies":
-            last_result = check_dependencies()
-            console.print(f"[green]✔ Action Executed:[/green]\n{last_result}")
-        
-        elif action == "commit_code":
-            msg = parameter if parameter else "Auto-commit by NeuroShell"
-            last_result = commit_changes(msg)
-            console.print(f"[green]✔ Action Executed:[/green] {last_result}")
-            
-            # Force the agent to finish if the commit was successful
-            if "Successfully committed" in last_result:
-                console.print("\n[bold green]✅ Goal achieved. Forcing agent to finish.[/bold green]")
-                break
-            
-        elif action == "finish":
-            console.print("\n[bold green]✅ Agent has successfully completed the goal.[/bold green]")
-            break
+            last_result = check_dependencies(project_root)
+            console.print(last_result, markup=False)
 
-        else:
-            last_result = f"Error: Tool '{action}' does not exist."
-            console.print(f"[red]✖ Unknown action: {action}[/red]")
+        if step == 7:
+            console.print("Agent reached its eight-step limit.", style="yellow")

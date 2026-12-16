@@ -1,41 +1,144 @@
-# agent/git_agent.py
-import subprocess
+"""Git helpers with explicit authorization and staged-only secret scanning."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Callable
+
 from agent.security_scanner import scan_for_secrets
+from core.process_runner import ProcessTimeoutError, resolve_safe_executable, run_process
+from core.security_validator import is_credential_path
 
-def init_git():
-    """Initializes a new Git repository."""
+
+ApprovalCallback = Callable[[str], bool]
+
+
+def _git(args: list[str], root: Path, *, timeout: float = 20.0):
+    executable = resolve_safe_executable("git", project_root=root)
+    if executable is None:
+        raise FileNotFoundError("Git executable was not found on a safe PATH.")
+    return run_process(
+        [executable, *args],
+        cwd=root,
+        env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"},
+        timeout=timeout,
+        capture_output=True,
+    )
+
+
+def init_git(
+    root: str | os.PathLike[str] = ".",
+    *,
+    approve: ApprovalCallback | None = None,
+) -> str:
+    """Initialize Git only after a caller provides a separate approval."""
+    project_root = Path(root).resolve(strict=True)
+    if (project_root / ".git").exists():
+        return "A Git repository already exists here. No changes were made."
+    if approve is None or not approve(f"Initialize Git in {project_root}? Type INIT GIT to approve."):
+        return "Git initialization cancelled. No changes were made."
     try:
-        subprocess.run(["git", "init"], capture_output=True, check=True, text=True)
-        return "Successfully initialized an empty Git repository."
-    except subprocess.CalledProcessError as e:
-        return f"Error: Failed to initialize Git repository. {e}"
+        result = _git(["init"], project_root)
+    except (OSError, ProcessTimeoutError):
+        return "Git initialization failed or timed out. No repository was created."
+    if result.returncode != 0:
+        return "Git initialization failed. No repository was created."
+    return "Git repository initialized after explicit approval."
+
+
+def get_git_status(root: str | os.PathLike[str] = ".") -> str:
+    project_root = Path(root).resolve(strict=True)
+    try:
+        result = _git(["status", "--short", "--untracked-files=all"], project_root)
     except FileNotFoundError:
-        return "Error: Git is not installed on this system."
+        return "Git is not installed or could not be found."
+    except (OSError, ProcessTimeoutError):
+        return "Git status failed or timed out."
+    if result.returncode != 0:
+        return "This directory is not a Git repository or Git status failed."
+    return result.stdout.strip() or "Working directory is clean."
 
-def get_git_status():
-    """Returns the current status of the git repository."""
+
+def _contains_protected_file(paths: list[str]) -> str | None:
+    for path in paths:
+        if is_credential_path(path):
+            return path
+    return None
+
+
+def commit_changes(
+    message: str,
+    root: str | os.PathLike[str] = ".",
+    *,
+    approve: ApprovalCallback | None = None,
+) -> str:
+    """Commit only changes already staged and inspected by the user.
+
+    NeuroShell never stages files here. The caller must inspect the full staged
+    patch with ``git diff --cached`` and explicitly approve this commit.
+    """
+    project_root = Path(root).resolve(strict=True)
+    if (
+        not isinstance(message, str)
+        or not message.strip()
+        or len(message) > 256
+        or "\n" in message
+        or "\r" in message
+        or "\x00" in message
+    ):
+        return "Commit message must be a nonempty single line of at most 256 characters."
+
     try:
-        result = subprocess.run(["git", "status", "-s"], capture_output=True, text=True, check=True)
-        if not result.stdout.strip():
-            return "Working directory is clean. Nothing to commit."
-        return f"Uncommitted changes:\n{result.stdout.strip()}"
-    except subprocess.CalledProcessError:
-        return "Error: This directory is not a Git repository."
+        staged = _git(["diff", "--cached", "--name-only", "-z"], project_root)
+        if staged.returncode != 0:
+            return "Could not inspect the Git index. Commit was blocked."
+        paths = [path for path in staged.stdout.split("\x00") if path]
+        if not paths:
+            return "No staged changes. Stage only the files you intend to commit, then review them."
+
+        protected = _contains_protected_file(paths)
+        if protected:
+            return "A protected credential path is staged. Unstage it before committing."
+
+        whitespace = _git(["diff", "--cached", "--check"], project_root)
+        if whitespace.returncode != 0:
+            return "The staged diff failed Git's whitespace check. Commit was blocked."
+
+        summary = _git(["diff", "--cached", "--stat"], project_root)
+        if summary.returncode != 0:
+            return "Could not summarize the Git index. Commit was blocked."
+
+        tree_before = _git(["write-tree"], project_root)
+        if tree_before.returncode != 0 or not tree_before.stdout.strip():
+            return "Could not snapshot the Git index. Commit was blocked."
     except FileNotFoundError:
-        return "Error: Git is not installed on this system."
+        return "Git is not installed or could not be found."
+    except (OSError, ProcessTimeoutError):
+        return "Git inspection failed or timed out. Commit was blocked."
 
-def commit_changes(message):
-    """Adds all changes and commits them, but ONLY if no secrets are found."""
-    
-    # 🚨 SECURITY CHECK: Run the scanner before doing anything
-    security_report = scan_for_secrets()
-    if "✅" not in security_report:
-        return f"🚨 COMMIT BLOCKED! Exposed secrets found in your code:\n{security_report}\nFix these before committing."
+    scan = scan_for_secrets(project_root)
+    if not scan.clean:
+        return f"Commit blocked: {scan.status} No scanner output or secret values were displayed."
+
+    preview = (
+        "Staged files:\n"
+        + "\n".join(f"- {path}" for path in paths)
+        + "\n\nStaged change summary:\n"
+        + (summary.stdout.strip() or "(no diff summary)")
+        + "\n\nInspect the full patch with `git diff --cached` in your terminal before approval. "
+        "Type REVIEWED COMMIT only after inspecting the patch."
+    )
+    if approve is None or not approve(preview):
+        return "Commit cancelled. The index and working tree were not changed."
 
     try:
-        subprocess.run(["git", "status"], capture_output=True, check=True)
-        subprocess.run(["git", "add", "."], check=True)
-        subprocess.run(["git", "commit", "-m", message], check=True)
-        return f"Security Scan Passed. Successfully committed all changes with message: '{message}'"
-    except subprocess.CalledProcessError:
-        return "Error: Failed to commit. Make sure this is a Git repository and there are changes to commit."
+        tree_after = _git(["write-tree"], project_root)
+        if tree_after.returncode != 0 or tree_after.stdout.strip() != tree_before.stdout.strip():
+            return "Staged changes were modified after scan/approval. Commit was blocked."
+        result = _git(["commit", "-m", message], project_root, timeout=60.0)
+    except (OSError, ProcessTimeoutError):
+        return "Git commit failed or timed out. Review the repository status before retrying."
+    if result.returncode != 0:
+        return "Git commit failed. Review the staged diff and repository status before retrying."
+    return "Successfully committed the previously staged and reviewed changes."

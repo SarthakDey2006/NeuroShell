@@ -1,24 +1,8 @@
-def route_query(query):
+"""Compatibility wrapper around the single, maintained AI router."""
 
-    query = query.lower()
+from core.ai_engine import hybrid_ai_router
+from core.intent_detector import detect_intent
 
-    simple_keywords = [
-        "list",
-        "create",
-        "delete",
-        "remove",
-        "folder",
-        "file",
-        "disk",
-        "scan",
-        "cd",
-        "dir"
-    ]
 
-    for word in simple_keywords:
-        if word in query.lower():
-            try:
-                return cloud_ai(query)
-            except:
-                return local_reasoning(query)
-
+def route_query(query: str) -> str:
+    return hybrid_ai_router(query, detect_intent(query))

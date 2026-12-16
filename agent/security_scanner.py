@@ -1,42 +1,71 @@
-# agent/security_scanner.py
+"""Fail-closed Gitleaks integration for the Git index's staged diff."""
+
+from __future__ import annotations
+
 import os
-import re
-from core.config import IGNORE_DIRS
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
 
-# Regex patterns for finding exposed secrets
-DANGEROUS_PATTERNS = {
-    "Google API Key": r"AIza[0-9A-Za-z-_]{35}",
-    "AWS Access Key": r"AKIA[0-9A-Z]{16}",
-    "Generic Secret": r"(?i)(secret|password|token|api_key|apikey)[\s:=]+['\"][^\s]+['\"]"
-}
+from core.process_runner import ProcessTimeoutError, resolve_safe_executable, run_process
 
-def scan_for_secrets():
-    """Scans the project files for exposed API keys and secrets."""
-    report = []
-    
-    for root, dirs, files in os.walk("."):
-        dirs[:] = [d for d in dirs if d.lower() not in IGNORE_DIRS]
-        
-        for file in files:
-            if file.endswith(('.exe', '.dll', '.so', '.pyc', 'package-lock.json', '.png', '.jpg')):
-                continue
-                
-            full_path = os.path.join(root, file)
-            try:
-                with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-                    lines = f.readlines()
-                    
-                for line_num, line in enumerate(lines):
-                    # Flag anything that matches our dangerous patterns
-                    for key_type, pattern in DANGEROUS_PATTERNS.items():
-                        if re.search(pattern, line):
-                            # Ignore the config and .env files themselves to prevent false positives during normal operation
-                            if "config.py" not in full_path and ".env" not in full_path:
-                                report.append(f"🚨 [WARNING] {key_type} found in {full_path} (Line {line_num + 1})")
-            except Exception:
-                pass
-                
-    if not report:
-        return "✅ Security Scan Passed: No exposed secrets found."
-        
-    return "\n".join(report)
+
+@dataclass(frozen=True)
+class SecretScanResult:
+    clean: bool
+    status: str
+
+
+def scan_for_secrets(repo_root: str | os.PathLike[str] = ".") -> SecretScanResult:
+    """Scan staged Git content only. Never return Gitleaks output or secret data."""
+    try:
+        root = Path(repo_root).resolve(strict=True)
+    except OSError:
+        return SecretScanResult(False, "Repository root could not be resolved; the commit was blocked.")
+    if not root.is_dir():
+        return SecretScanResult(False, "Repository root is not a directory; the commit was blocked.")
+    explicit = os.environ.get("GITLEAKS_PATH", "").strip().strip('"')
+    if explicit:
+        executable = resolve_safe_executable(
+            explicit,
+            project_root=root,
+            allow_explicit_path=True,
+            which_fn=shutil.which,
+        )
+    else:
+        executable = resolve_safe_executable(
+            "gitleaks",
+            project_root=root,
+            which_fn=shutil.which,
+        )
+    if not executable:
+        return SecretScanResult(False, "Gitleaks is not installed or could not be found.")
+
+    try:
+        result = run_process(
+            [
+                executable,
+                "git",
+                "--staged",
+                "--no-banner",
+                "--redact",
+                "--timeout",
+                "60",
+                "--exit-code",
+                "1",
+                str(root),
+            ],
+            cwd=root,
+            timeout=70,
+            capture_output=True,
+        )
+    except ProcessTimeoutError:
+        return SecretScanResult(False, "Gitleaks timed out; the commit was blocked.")
+    except OSError:
+        return SecretScanResult(False, "Gitleaks could not be started; the commit was blocked.")
+
+    if result.returncode == 0:
+        return SecretScanResult(True, "Staged changes passed the Gitleaks scan.")
+    if result.returncode == 1:
+        return SecretScanResult(False, "Gitleaks found a possible secret in staged changes.")
+    return SecretScanResult(False, "Gitleaks failed; the commit was blocked.")

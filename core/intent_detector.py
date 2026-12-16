@@ -1,35 +1,37 @@
-# core/intent_detector.py
+"""Token-aware routing for NeuroShell's built-in intents."""
 
-def detect_intent(query):
-    query = query.lower().strip()
+from __future__ import annotations
 
-    # Detect built-in NeuroShell tools
-    if "analyze this project" in query:
+import re
+
+
+COMMAND_WORDS = {
+    "list", "create", "delete", "remove", "scan", "cd", "dir", "mkdir",
+    "file", "folder", "update", "upgrade", "download", "install", "get",
+    "fetch", "run", "execute", "start", "stop", "apt", "pacman", "dnf",
+    "wget", "curl", "git",
+}
+
+
+def detect_intent(query: str) -> str:
+    normalized = re.sub(r"\s+", " ", query.casefold().strip())
+
+    if re.search(r"\banalyze this project\b", normalized):
         return "analyze_project"
-    if query.startswith("scan disk"):
+    if re.match(r"^scan\s+disk(?:\b|$)", normalized):
         return "scan_disk"
-    if "organize project" in query:
+    if re.search(r"\borganize project\b", normalized):
         return "organize_project"
-    if "clean project" in query:
+    if re.search(r"\bclean project\b", normalized):
         return "clean_project"
-    if "optimize project" in query:
+    if re.search(r"\boptimize project\b", normalized):
         return "optimize_project"
-    if query.startswith("agent "):
+    if re.match(r"^agent\s+\S", normalized):
         return "run_agent"
-    if query == "exit":
+    if normalized == "exit":
         return "exit"
 
-    # Fallback to general AI classification (Expanded for Linux)
-    command_words = [
-        "list", "create", "delete", "remove", 
-        "scan", "cd", "dir", "mkdir", "file", "folder",
-        "update", "upgrade", "download", "install",
-        "get", "fetch", "run", "execute", "start", "stop",
-        "apt", "pacman", "dnf", "wget", "curl", "git"
-    ]
-
-    for word in command_words:
-        if word in query:
-            return "general_command"
-
+    tokens = set(re.findall(r"[a-z0-9]+", normalized))
+    if tokens & COMMAND_WORDS:
+        return "general_command"
     return "general_question"
