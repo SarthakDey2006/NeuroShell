@@ -87,6 +87,27 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         r"\1\2\3[REDACTED]\3",
     ),
+    (
+        re.compile(
+            r"\b(?=[A-Z_])([A-Z0-9_]*(?:API_?KEY|APIKEY|SECRET_?KEY|CLIENT_?SECRET|PRIVATE_?KEY|"
+            r"AUTH_?TOKEN|ACCESS_?TOKEN|REFRESH_?TOKEN|AUTHORIZATION|PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL))="
+            r"(?!\[REDACTED|(?:None|True|False|null|true|false)\b|\d+(?:\.\d+)?(?=\s|$|#))"
+            r"([^\s\"'`.()\[\]{},;#=]{4,})(?=\s|$|#)"
+        ),
+        r"\1=[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"(?i)\b((?:X-[A-Za-z0-9-]*(?:Api-?Key|Auth-?Token|Secret-?Key|Access-?Token|Secret|Token|Key)"
+            r"|(?:Proxy-)?Authorization))(\s*:\s*)"
+            r"(?!(?:Token|ApiKey|Api-Key|Digest|Bearer|Basic)\s+\[REDACTED|\[REDACTED|"
+            r"(?:None|True|False|null|true|false|str|int|bool|bytes|Any)\b|\d+(?:\.\d+)?(?=\s|$))"
+            r"((?:(?:Token|ApiKey|Api-Key|Digest|Bearer|Basic)\s+)?)"
+            r"(?!\[REDACTED)"
+            r"([^\s\"'`.()\[\]{},;#=]{4,})(?=\s|$|#)"
+        ),
+        r"\1\2\3[REDACTED]",
+    ),
 )
 
 _QUOTED_LITERAL_RE = re.compile(r"([\"'])([^\"'\r\n]{20,})\1")

@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Callable
 
 from agent.security_scanner import scan_for_secrets
-from core.process_runner import ProcessTimeoutError, resolve_safe_executable, run_process
+from core.process_runner import (
+    ProcessTimeoutError,
+    build_safe_subprocess_env,
+    resolve_safe_executable,
+    run_process,
+)
 from core.security_validator import is_credential_path
 
 
@@ -21,7 +26,7 @@ def _git(args: list[str], root: Path, *, timeout: float = 20.0):
     return run_process(
         [executable, *args],
         cwd=root,
-        env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"},
+        env=build_safe_subprocess_env({"GIT_PAGER": "cat", "PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"}),
         timeout=timeout,
         capture_output=True,
     )
@@ -92,30 +97,30 @@ def commit_changes(
     try:
         staged = _git(["diff", "--cached", "--name-only", "-z"], project_root)
         if staged.returncode != 0:
-            return "Could not inspect the Git index. Commit was blocked."
+            return "Commit blocked: Could not inspect the Git index."
         paths = [path for path in staged.stdout.split("\x00") if path]
         if not paths:
             return "No staged changes. Stage only the files you intend to commit, then review them."
 
         protected = _contains_protected_file(paths)
         if protected:
-            return "A protected credential path is staged. Unstage it before committing."
+            return "Commit blocked: A protected credential path is staged. Unstage it before committing."
 
         whitespace = _git(["diff", "--cached", "--check"], project_root)
         if whitespace.returncode != 0:
-            return "The staged diff failed Git's whitespace check. Commit was blocked."
+            return "Commit blocked: The staged diff failed Git's whitespace check."
 
         summary = _git(["diff", "--cached", "--stat"], project_root)
         if summary.returncode != 0:
-            return "Could not summarize the Git index. Commit was blocked."
+            return "Commit blocked: Could not summarize the Git index."
 
         tree_before = _git(["write-tree"], project_root)
         if tree_before.returncode != 0 or not tree_before.stdout.strip():
-            return "Could not snapshot the Git index. Commit was blocked."
+            return "Commit blocked: Could not snapshot the Git index."
     except FileNotFoundError:
-        return "Git is not installed or could not be found."
+        return "Commit blocked: Git is not installed or could not be found."
     except (OSError, ProcessTimeoutError):
-        return "Git inspection failed or timed out. Commit was blocked."
+        return "Commit blocked: Git inspection failed or timed out."
 
     scan = scan_for_secrets(project_root)
     if not scan.clean:
@@ -135,10 +140,10 @@ def commit_changes(
     try:
         tree_after = _git(["write-tree"], project_root)
         if tree_after.returncode != 0 or tree_after.stdout.strip() != tree_before.stdout.strip():
-            return "Staged changes were modified after scan/approval. Commit was blocked."
+            return "Commit blocked: Staged changes were modified after scan/approval."
         result = _git(["commit", "-m", message], project_root, timeout=60.0)
     except (OSError, ProcessTimeoutError):
-        return "Git commit failed or timed out. Review the repository status before retrying."
+        return "Commit blocked: Git commit failed or timed out. Review the repository status before retrying."
     if result.returncode != 0:
-        return "Git commit failed. Review the staged diff and repository status before retrying."
+        return "Commit blocked: Git commit failed. Review the staged diff and repository status before retrying."
     return "Successfully committed the previously staged and reviewed changes."

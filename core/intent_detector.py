@@ -30,8 +30,30 @@ def detect_intent(query: str) -> str:
         return "optimize_project"
     if re.match(r"^agent\s+\S", normalized):
         return "run_agent"
+    if re.match(r"^memory(?:\b|$)", normalized):
+        return "memory"
+    if re.match(r"^project(?:\b|$)", normalized):
+        return "project_intel"
+    if re.match(r"^system(?:\b|$)", normalized):
+        return "system_intel"
+    if re.match(r"^duplicates?(?:\b|$)", normalized) or re.search(
+        r"\bfind\s+duplicates?\b", normalized
+    ):
+        return "find_duplicates"
     if normalized == "exit":
         return "exit"
+    if re.match(r"^help$", normalized):
+        return "help"
+    if re.match(r"^doctor(?:\b|$)", normalized):
+        return "doctor"
+    if re.match(r"^downloads?(?:\b|$)", normalized):
+        return "downloads"
+    if re.match(r"^archives?(?:\b|$)", normalized):
+        return "archives"
+    if re.match(r"^install(?:\b|$)", normalized):
+        return "install"
+    if re.match(r"^voice(?:\b|$)", normalized):
+        return "voice"
 
     tokens = set(re.findall(r"[a-z0-9]+", normalized))
     if tokens & COMMAND_WORDS:

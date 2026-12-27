@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,53 @@ _WINDOWS_SCRIPT_SUFFIXES = {
     ".bat", ".cmd", ".com", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".ps1",
 }
 _APP_ROOT = Path(__file__).resolve().parents[1]
+
+_SENSITIVE_ENV_KEY_RE = re.compile(
+    r"(?i)(?:^|_)(?:api_?keys?|access_?keys?|secret_?keys?|private_?keys?|"
+    r"auth_?(?:tokens?|headers?|keys?)|secrets?|tokens?|passwords?|passwds?|credentials?)(?:$|_)"
+)
+_EXPLICIT_SENSITIVE_ENV_KEYS = frozenset(
+    {
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "HF_TOKEN",
+        "HUGGINGFACE_HUB_TOKEN",
+        "PYPI_TOKEN",
+        "SLACK_TOKEN",
+        "GITLAB_TOKEN",
+        "NPM_TOKEN",
+        "AZURE_CLIENT_SECRET",
+        "STRIPE_API_KEY",
+        "TWILIO_AUTH_TOKEN",
+        "DOCKER_PASSWORD",
+    }
+)
+
+
+def build_safe_subprocess_env(
+    extra: Mapping[str, str] | None = None,
+    *,
+    base: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Return a sanitized subprocess environment stripped of secret-like variables."""
+    source = os.environ if base is None else base
+    env_dict: dict[str, str] = {}
+    for key, value in source.items():
+        if key.upper() in _EXPLICIT_SENSITIVE_ENV_KEYS or _SENSITIVE_ENV_KEY_RE.search(key):
+            continue
+        env_dict[key] = value
+    if os.name == "nt":
+        env_dict["NoDefaultCurrentDirectoryInExePath"] = "1"
+    if extra:
+        env_dict.update(extra)
+    return env_dict
 
 
 def _is_within_directory(candidate: Path, directory: Path) -> bool:
@@ -171,7 +219,7 @@ def run_process(
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("Process timeout must be finite and greater than zero.")
 
-    env_dict = dict(env) if env is not None else os.environ.copy()
+    env_dict = dict(env) if env is not None else build_safe_subprocess_env()
     if os.name == "nt":
         env_dict.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 

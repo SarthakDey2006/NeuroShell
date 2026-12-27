@@ -1,0 +1,10 @@
+# Optional local Faster-Whisper Small (CPU INT8) dependencies for NeuroShell.
+# Compatible with Python 3.13 on Windows (win_amd64) without CUDA, cuDNN, or system FFmpeg.
+# Install with:
+#   .\.venv\Scripts\python.exe -m pip install --no-cache-dir -r requirements-voice-local.txt
+faster-whisper>=1.1.0,<2
+ctranslate2>=4.6.0,<5
+av>=11,<17
+onnxruntime>=1.20,<2
+tokenizers>=0.20,<1
+huggingface-hub>=0.23

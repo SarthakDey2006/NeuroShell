@@ -6,7 +6,12 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.process_runner import ProcessResult, resolve_safe_executable, run_process
+from core.process_runner import (
+    ProcessResult,
+    build_safe_subprocess_env,
+    resolve_safe_executable,
+    run_process,
+)
 from core.security_validator import CommandPlan, analyze_command, resolve_project_path
 
 
@@ -66,9 +71,12 @@ def execute_plan(
     if executable is None:
         raise FileNotFoundError(f"Required executable was not found: {plan.executable}")
 
-    env = os.environ.copy()
-    if command_name == "git":
-        env.update({"GIT_PAGER": "cat", "PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"})
+    extra_env = (
+        {"GIT_PAGER": "cat", "PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"}
+        if command_name == "git"
+        else None
+    )
+    env = build_safe_subprocess_env(extra_env)
     result: ProcessResult = run_process(
         [executable, *plan.args],
         cwd=project_root,

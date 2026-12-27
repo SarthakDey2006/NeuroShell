@@ -16,8 +16,13 @@ id_rsa
 id_ed25519
 neuroshell-key.json
 
-# NeuroShell local command memory and JSON artifacts
+# NeuroShell local command memory, persistent SQLite memory, and JSON artifacts
 *.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 
 # Python and generated build output
 __pycache__/

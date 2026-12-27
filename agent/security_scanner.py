@@ -7,7 +7,12 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.process_runner import ProcessTimeoutError, resolve_safe_executable, run_process
+from core.process_runner import (
+    ProcessTimeoutError,
+    build_safe_subprocess_env,
+    resolve_safe_executable,
+    run_process,
+)
 
 
 @dataclass(frozen=True)
@@ -56,6 +61,7 @@ def scan_for_secrets(repo_root: str | os.PathLike[str] = ".") -> SecretScanResul
                 str(root),
             ],
             cwd=root,
+            env=build_safe_subprocess_env(),
             timeout=70,
             capture_output=True,
         )

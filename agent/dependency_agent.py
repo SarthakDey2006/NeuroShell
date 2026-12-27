@@ -18,7 +18,20 @@ IMPORT_TO_DISTRIBUTION = {
     "google.genai": "google-genai",
     "rich": "rich",
 }
-LOCAL_PACKAGES = {"agent", "core", "utils", "voice", "tests"}
+LOCAL_PACKAGES = {
+    "agent",
+    "core",
+    "memory",
+    "intelligence",
+    "engineering",
+    "system_intelligence",
+    "download_manager",
+    "voice_terminal",
+    "navigation",
+    "utils",
+    "voice",
+    "tests",
+}
 
 
 def _module_exists(module_name: str) -> bool:
